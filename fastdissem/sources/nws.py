@@ -11,6 +11,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from ..http import TIMEOUT, make_session
@@ -18,6 +19,7 @@ from ..models import Item, Line, LinkCard
 from ..plugins import Field, Source, register_source
 from ..text import abbreviate, parse_abbreviations, parse_tag_list, truncate
 from .. import APP_NAME, __version__
+from . import nws_map
 
 log = logging.getLogger(__name__)
 
@@ -226,6 +228,20 @@ def fmt_time(iso_s: str, tz: ZoneInfo, now: datetime) -> str:
     return f"{t} {zone} {dt.strftime('%a')} {dt.month}/{dt.day}"
 
 
+_SMALL = {"a", "an", "and", "as", "at", "but", "by", "for", "from", "in", "into", "of", "on", "or",
+          "over", "the", "to", "through", "until", "with"}
+
+
+def headline_title(text: str) -> str:
+    """"...THREAT FOR SNOW SQUALLS THURSDAY..." -> "Threat for Snow Squalls Thursday"."""
+    t = (text or "").strip(" .")
+    if t != t.upper():
+        return t
+    words = t.lower().split()
+    out = [w if (i and w in _SMALL) else w[:1].upper() + w[1:] for i, w in enumerate(words)]
+    return re.sub(r"\b(Est|Edt|Cst|Cdt|Mst|Mdt|Pst|Pdt|Am|Pm|Nws)\b", lambda m: m.group(0).upper(), " ".join(out))
+
+
 def time_line(props: dict, tz: ZoneInfo, now: datetime) -> str:
     end = props.get("ends") or props.get("expires")
     onset = props.get("onset") or props.get("effective")
@@ -276,10 +292,15 @@ class NWSSource(Source):
               help="mine first = your counties/zones lead the list; only mine = list just yours, "
                    "then \"+N more\"; nws order = as the NWS lists them."),
         Field("link_card", "Attach link card", "bool", default=True),
+        Field("map_card", "Map picture on the link card", "bool", default=True,
+              help="Draws the alert's area on a map of the surrounding counties, with your county "
+                   "outlined (Bluesky). Needs Pillow; county outlines are downloaded once and cached."),
         Field("link_template", "Link URL", "text",
               default="https://forecast.weather.gov/showsigwx.php?warnzone={zone}&warncounty={county}",
               help="Placeholders: {zone} {county} (your area's codes; a county's forecast zone is "
-                   "looked up automatically), {lat} {lon}, {id}, {state}."),
+                   "looked up automatically), {lat} {lon}, {id}, {state}. For a page with the alert's "
+                   "full text and map, use a Lighthouse Weather alert page, e.g. "
+                   "https://yoursite/weather/alert.html?id={id}"),
     ]
 
     def __init__(self, settings, context):
@@ -336,6 +357,53 @@ class NWSSource(Source):
         if end and datetime.fromisoformat(end) <= now and mtype != "Cancel":
             return False
         return True
+
+    # ------------------------------------------------- map picture for the card
+    def attach_map(self, feature: dict, item: Item) -> None:
+        """Draw the alert on a map and use it as the card's picture. Only for alerts
+        not handled yet (it downloads outlines), and never blocks the post."""
+        s, store = self.settings, getattr(self.ctx, "storage", None)
+        if not (s.get("map_card", True) and item.card and store is not None and nws_map.HAVE_PIL):
+            return
+        if store.seen(item.uid):
+            return
+        try:
+            data_dir = Path(store.path).parent
+            path = nws_map.map_path(data_dir, item.key)
+            if not path.exists():
+                path.write_bytes(self.draw_map(feature, data_dir))
+                nws_map.clean_old_maps(data_dir)
+            for it in (item, item.compact):
+                if it is not None and it.card:
+                    it.card.thumb_url = path.as_uri()
+        except Exception as e:
+            log.warning("Map picture for %s failed: %s", item.key, e)
+
+    def draw_map(self, feature: dict, data_dir: Path) -> bytes:
+        props = feature.get("properties") or {}
+        zones = nws_map.ZoneStore(data_dir, self.http)
+        urls = list(dict.fromkeys(props.get("affectedZones") or []))[:200]
+        geoms = zones.many(urls)
+        affected = [(u.rstrip("/").rsplit("/", 1)[-1], g) for u, g in geoms.items()]
+        ugc = (props.get("geocode") or {}).get("UGC") or []
+        backdrop = []
+        for st in sorted({c[:2] for c in ugc})[:3]:
+            backdrop += list(zones.many([f"{BASE}/zones/county/{c}" for c in zones.state_counties(st)]).values())
+        mine = self.my_codes()
+        hits = [c for c in self.codes() if c in ugc] or self.codes()
+        infos = [self.area_info(c) for c in hits]
+        info = next((i for i in infos if i.get("lat")), {})
+        event = props.get("event") or "Weather Alert"
+        par = props.get("parameters") or {}
+        headline = headline_title(par.get("NWSheadline", [""])[0]) if par.get("NWSheadline") else ""
+        tz = ZoneInfo(self.ctx.timezone)
+        return nws_map.render(
+            event=event, title=headline or event,
+            when=time_line(props, tz, datetime.now(timezone.utc)).replace("⏰ ", ""),
+            sender=props.get("senderName", ""), affected=affected, polygon=feature.get("geometry"),
+            backdrop=backdrop, mine=mine,
+            place=(info["lat"], info["lon"]) if info.get("lat") else None,
+            place_name=info.get("name", ""))
 
     # ------------------------------------------------- area lookups (cached)
     def area_info(self, code: str) -> dict:
@@ -509,7 +577,9 @@ class NWSSource(Source):
         for f in self.fetch(codes):
             props = f.get("properties") or {}
             if self.wanted(props, now):
-                items.append(self.make_item(props, now))
+                item = self.make_item(props, now)
+                self.attach_map(f, item)
+                items.append(item)
         # newest last so posts appear in the order NWS sent them
         items.sort(key=lambda i: i.meta.get("sent") or "")
         return items

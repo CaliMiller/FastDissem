@@ -1,4 +1,6 @@
 flask>=3.0
 requests>=2.31
+# draws the alert map pictures on link cards (optional: without it, cards have no picture)
+Pillow>=10.1
 # optional: a sturdier web server than Flask's built-in one
 # waitress>=3.0
