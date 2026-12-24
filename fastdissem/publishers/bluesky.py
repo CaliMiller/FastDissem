@@ -130,13 +130,21 @@ class BlueskyPublisher(Publisher):
 
     def upload_thumb(self, url: str) -> dict | None:
         try:
-            r = self.http.get(url, timeout=TIMEOUT)
-            r.raise_for_status()
-            if len(r.content) > MAX_THUMB_BYTES:
-                log.warning("Thumbnail too large for Bluesky (%d bytes), skipping", len(r.content))
+            if url.startswith("file:"):            # a picture made locally (e.g. an alert map)
+                from urllib.parse import unquote, urlparse
+                from pathlib import Path
+                path = Path(unquote(urlparse(url).path))
+                content = path.read_bytes()
+                ctype = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+            else:
+                r = self.http.get(url, timeout=TIMEOUT)
+                r.raise_for_status()
+                content = r.content
+                ctype = r.headers.get("Content-Type", "image/jpeg").split(";")[0]
+            if len(content) > MAX_THUMB_BYTES:
+                log.warning("Thumbnail too large for Bluesky (%d bytes), skipping", len(content))
                 return None
-            ctype = r.headers.get("Content-Type", "image/jpeg").split(";")[0]
-            return self.call("POST", "com.atproto.repo.uploadBlob", data=r.content,
+            return self.call("POST", "com.atproto.repo.uploadBlob", data=content,
                              headers={"Content-Type": ctype})["blob"]
         except Exception as e:  # a missing thumbnail must not block the post
             log.warning("Thumbnail upload failed: %s", e)

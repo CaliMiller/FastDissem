@@ -26,6 +26,7 @@ A headless Python service that watches **YouTube channels** and **National Weath
 - If it still doesn't fit, it trims in this order: video/extra tags → detail line → (shortens) area/time lines → long title → default hashtags.
 - **Your areas come first** in the area list (a long watch reads `📍 Shelby, Boone, Hamilton… +9 more`), or list only yours. Each county/zone code's name and matching forecast zone are looked up from the NWS automatically, which also fills in the forecast zone for the alert link.
 - Filters: minimum severity, only/never these alert types, post updates or cancellations (off by default to avoid spam). Test messages and expired alerts are never posted.
+- **Map picture on the link card:** each new alert's card shows a map of the area it covers, shaded in the alert's color over the surrounding counties, with your county outlined and the alert's headline and time along the bottom. Storm-based warnings show their polygon. County outlines are downloaded from the NWS once and kept in `data/nws_zones/`; pictures are kept for a week in `data/nws_maps/`. Turn it off with NWS → *Map picture on the link card*.
 
 **No duplicates**
 - Every item has a stable id (YouTube video id, NWS alert id) stored in SQLite. An item is queued once, ever, and each network gets it at most once — across restarts, and even if two watched channels/areas both return it.
@@ -131,7 +132,7 @@ tests/             offline tests: python -m pytest -q
 ```
 
 ## Notes and limits
-- The NWS link card points to `forecast.weather.gov/showsigwx.php` for your watched zone/county; change it in NWS → Link URL if you prefer another page.
+- The NWS link card points to `forecast.weather.gov/showsigwx.php` for your watched zone/county; change it in NWS → Link URL if you prefer another page. To link each post to a page with that alert's full text and map, use a [Lighthouse Weather](https://github.com/CaliMiller/lighthouse-wx) alert page: `https://yoursite/weather/alert.html?id={id}`.
 - "Include Shorts" off: detected from the RSS link, or (API mode) by checking youtube.com/shorts/<id>.
 - Bluesky's 300 limit counts visible characters (graphemes); Fast Dissem uses a close built-in approximation, which can be off by a character for rare emoji sequences. Normal text, flags and common emoji are counted exactly as Bluesky does.
 - Built-in web server is fine for a home machine; `pip install waitress` and it's used automatically.
